@@ -93,6 +93,11 @@ export class WebhookService {
         await this.processPaymentIntentFailed(paymentIntent, event.id, stripeClient);
         break;
       }
+      case 'charge.failed': {
+        const charge = event.data.object as Stripe.Charge;
+        await this.processChargeFailed(charge, event.id, stripeClient);
+        break;
+      }
       default:
         this.logger.log(`Unhandled Stripe event type: ${event.type}`);
     }
@@ -415,6 +420,41 @@ export class WebhookService {
       customerEmail: paymentIntent.receipt_email || undefined,
       failureReason: lastErr?.message || 'Card payment declined or blocked by Stripe',
       declineCode: lastErr?.decline_code || lastErr?.code || 'payment_failed',
+    });
+  }
+
+  private async processChargeFailed(charge: Stripe.Charge, eventId: string, stripeClient: Stripe) {
+    const metadata = charge.metadata || {};
+    if (!metadata.cid && !metadata.merchant_ref_id && metadata.source !== 'pgx_gateway') {
+      return;
+    }
+
+    const piId = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
+    let resolvedSessionId: string | undefined;
+    if (piId) {
+      try {
+        const sessions = await stripeClient.checkout.sessions.list({ payment_intent: piId, limit: 1 });
+        resolvedSessionId = sessions.data[0]?.id;
+      } catch (err: any) {
+        this.logger.warn(`Could not resolve Checkout Session for failed charge ${charge.id}: ${err.message}`);
+      }
+    }
+
+    const outcome = charge.outcome;
+    const isBlocked = outcome?.type === 'blocked' || outcome?.type === 'manual_review';
+    await this.forwardGatewayBridgeFailure({
+      stripeSessionId: resolvedSessionId,
+      stripePaymentIntentId: piId,
+      stripeEventId: eventId,
+      metadata,
+      grossAmount: (charge.amount || 0) / 100,
+      currency: (charge.currency || 'USD').toUpperCase(),
+      customerEmail: charge.receipt_email || charge.billing_details?.email || undefined,
+      customerName: charge.billing_details?.name || undefined,
+      failureReason:
+        charge.failure_message ||
+        (isBlocked ? outcome?.seller_message || 'Payment blocked by Stripe risk filter' : 'Card payment declined in Stripe'),
+      declineCode: charge.failure_code || (isBlocked ? outcome?.reason || 'blocked' : 'card_declined'),
     });
   }
 
