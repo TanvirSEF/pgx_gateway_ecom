@@ -24,10 +24,10 @@ export async function GET(req: NextRequest) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>PGX MarketPlace — Secure Checkout</title>
+  <title>Secure Checkout</title>
   <style>
     body {
-      background-color: #0c0728;
+      background-color: #060b20;
       color: #ffffff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       display: flex;
@@ -38,23 +38,20 @@ export async function GET(req: NextRequest) {
       margin: 0;
     }
     .spinner {
-      width: 44px;
-      height: 44px;
-      border: 3.5px solid rgba(255,255,255,0.12);
-      border-top-color: #8b5cf6;
+      width: 40px;
+      height: 40px;
+      border: 3px solid rgba(255,255,255,0.12);
+      border-top-color: #38bdf8;
       border-radius: 50%;
       animation: spin 0.8s linear infinite;
-      margin-bottom: 24px;
+      margin-bottom: 18px;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .brand { font-size: 20px; font-weight: 800; letter-spacing: -0.5px; margin-bottom: 8px; }
-    .brand span { color: #8b5cf6; }
     p { font-size: 13px; color: #94a3b8; margin: 0; }
   </style>
 </head>
 <body>
   <div class="spinner"></div>
-  <div class="brand">PGX <span>MARKETPLACE</span></div>
   <p>Connecting to 256-bit encrypted checkout...</p>
   <script>
     var target = ${JSON.stringify(targetStripeUrl)};
