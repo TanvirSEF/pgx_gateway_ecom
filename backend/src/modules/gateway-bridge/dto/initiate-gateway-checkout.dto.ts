@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class InitiateGatewayCheckoutDto {
@@ -56,4 +56,13 @@ export class InitiateGatewayCheckoutDto {
   @IsString()
   @IsOptional()
   mode?: 'test' | 'live';
+
+  @ApiPropertyOptional({
+    description: "Stripe 3D Secure mode: 'any' (force 3DS) or 'automatic' (Stripe/bank-decided 3DS)",
+    example: 'any',
+    default: 'any',
+  })
+  @IsOptional()
+  @IsIn(['any', 'automatic'])
+  threeDSMode?: 'any' | 'automatic';
 }

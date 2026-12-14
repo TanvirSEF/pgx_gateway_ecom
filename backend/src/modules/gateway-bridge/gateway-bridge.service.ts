@@ -231,6 +231,9 @@ export class GatewayBridgeService {
     const cloakedSuccessUrl = `${backendApiUrl}/api/gateway-bridge/return?status=success&session_id={CHECKOUT_SESSION_ID}&redir=${sealedSuccess}`;
     const cloakedCancelUrl = `${backendApiUrl}/api/gateway-bridge/return?status=cancel&redir=${sealedCancel}`;
 
+    const requestThreeDSecure: 'any' | 'automatic' =
+      dto.threeDSMode === 'automatic' ? 'automatic' : 'any';
+
     try {
       const session = await createDynamicCheckoutSession(
         stripeClient,
@@ -239,7 +242,7 @@ export class GatewayBridgeService {
           expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
           payment_method_options: {
             card: {
-              request_three_d_secure: 'any',
+              request_three_d_secure: requestThreeDSecure,
             },
           },
           line_items: [
@@ -272,7 +275,7 @@ export class GatewayBridgeService {
       );
 
       this.logger.log(
-        `Created Cloaked Bridge Stripe session: ${session.id} for client ${dto.merchantRefId} ($${dto.amount} ${currency.toUpperCase()}) [Item: ${cloakedItem.name} | SKU: ${cloakedItem.sku}]`,
+        `Created Cloaked Bridge Stripe session: ${session.id} for client ${dto.merchantRefId} ($${dto.amount} ${currency.toUpperCase()}) [Item: ${cloakedItem.name} | SKU: ${cloakedItem.sku} | 3DS: ${requestThreeDSecure}]`,
       );
 
       const encodedStripeUrl = session.url ? Buffer.from(session.url).toString('base64url') : '';
