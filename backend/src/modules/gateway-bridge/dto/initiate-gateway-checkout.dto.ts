@@ -65,4 +65,11 @@ export class InitiateGatewayCheckoutDto {
   @IsOptional()
   @IsIn(['any', 'automatic'])
   threeDSMode?: 'any' | 'automatic';
+
+  @ApiPropertyOptional({
+    description: 'Optional Stripe secret key override passed by PGX Gateway rotator',
+  })
+  @IsOptional()
+  @IsString()
+  stripeSecretKey?: string;
 }
