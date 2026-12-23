@@ -26,6 +26,7 @@ export interface GatewaySettlementPayload {
   merchantRefId: string;
   resellerId: string;
   orderId: string;
+  bridgeProfile?: string;
   grossAmount: number;
   currency: string;
   customerEmail?: string;
@@ -408,7 +409,10 @@ export class GatewayBridgeService {
           'Content-Type': 'application/json',
           'x-gateway-bridge-secret': bridgeSecret,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          bridgeProfile: payload.bridgeProfile || 'marketplace',
+          ...payload,
+        }),
       });
 
       if (!response.ok) {

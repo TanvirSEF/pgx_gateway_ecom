@@ -145,16 +145,22 @@ export function resolveRequestCountry(
     }
   }
 
-  const forwardedRaw = headers['x-forwarded-for'];
-  const forwarded = (Array.isArray(forwardedRaw) ? forwardedRaw[0] : forwardedRaw || '')
-    .split(',')[0]
-    ?.trim();
-  const realIpRaw = headers['x-real-ip'];
-  const realIp = (Array.isArray(realIpRaw) ? realIpRaw[0] : realIpRaw || '').trim();
-  const rawIp = forwarded || realIp || fallbackIp || '';
-  const cleanIp = rawIp.replace(/^::ffff:/i, '').trim();
+  const candidateIps: string[] = [];
+  for (const hKey of ['cf-connecting-ip', 'true-client-ip', 'x-forwarded-for', 'x-real-ip']) {
+    const rawVal = headers[hKey];
+    const strVal = Array.isArray(rawVal) ? rawVal.join(',') : rawVal || '';
+    for (const part of strVal.split(',')) {
+      const cleaned = part.trim().replace(/^::ffff:/i, '');
+      if (cleaned) candidateIps.push(cleaned);
+    }
+  }
+  if (fallbackIp) {
+    const cleaned = String(fallbackIp).trim().replace(/^::ffff:/i, '');
+    if (cleaned) candidateIps.push(cleaned);
+  }
 
-  if (!cleanIp || isPrivateIp(cleanIp)) return undefined;
+  const cleanIp = candidateIps.find((ip) => !isPrivateIp(ip));
+  if (!cleanIp) return undefined;
 
   try {
     const hit = geoip.lookup(cleanIp);

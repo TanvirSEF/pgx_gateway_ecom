@@ -31,7 +31,6 @@ export class WebhookService {
       throw new BadRequestException('Missing Stripe signature header');
     }
 
-    const { client: stripeClient } = await this.dynamicSettingsService.getStripeClient();
     const webhookSecrets = await this.dynamicSettingsService.getAllWebhookSecrets();
     const runtimeWebhookSecrets = await this.gatewayBridgeService.getRuntimeWebhookSecrets(false);
     const combinedSecrets = [
@@ -47,7 +46,7 @@ export class WebhookService {
       const sec = item.secret;
       if (!sec || sec === 'whsec_test_placeholder_or_live_secret') continue;
       try {
-        event = stripeClient.webhooks.constructEvent(rawBody, signature, sec);
+        event = Stripe.webhooks.constructEvent(rawBody, signature, sec);
         if (event) break;
       } catch (err: any) {
         lastError = err;
@@ -59,7 +58,7 @@ export class WebhookService {
       for (const sec of refreshedRuntimeSecrets) {
         if (!sec || sec === 'whsec_test_placeholder_or_live_secret') continue;
         try {
-          event = stripeClient.webhooks.constructEvent(rawBody, signature, sec);
+          event = Stripe.webhooks.constructEvent(rawBody, signature, sec);
           if (event) break;
         } catch (err: any) {
           lastError = err;
@@ -110,7 +109,10 @@ export class WebhookService {
         const paymentIntent = event.data.object as Stripe.PaymentIntent;
         const resolvedClient =
           (await this.gatewayBridgeService.getRuntimeStripeClientByLivemode(Boolean(event.livemode))) ||
-          stripeClient;
+          (await this.dynamicSettingsService
+            .getStripeClient(event.livemode ? 'live' : 'test')
+            .then((r) => r.client)
+            .catch(() => null));
         await this.processPaymentIntentFailed(paymentIntent, event.id, resolvedClient);
         break;
       }
@@ -118,7 +120,10 @@ export class WebhookService {
         const charge = event.data.object as Stripe.Charge;
         const resolvedClient =
           (await this.gatewayBridgeService.getRuntimeStripeClientByLivemode(Boolean(event.livemode))) ||
-          stripeClient;
+          (await this.dynamicSettingsService
+            .getStripeClient(event.livemode ? 'live' : 'test')
+            .then((r) => r.client)
+            .catch(() => null));
         await this.processChargeFailed(charge, event.id, resolvedClient);
         break;
       }
@@ -415,7 +420,7 @@ export class WebhookService {
   private async processPaymentIntentFailed(
     paymentIntent: Stripe.PaymentIntent,
     eventId: string,
-    stripeClient: Stripe,
+    stripeClient: Stripe | null,
   ) {
     const metadata = paymentIntent.metadata || {};
     if (!metadata.cid && !metadata.merchant_ref_id && metadata.source !== 'pgx_gateway') {
@@ -423,14 +428,16 @@ export class WebhookService {
     }
 
     let resolvedSessionId: string | undefined;
-    try {
-      const sessions = await stripeClient.checkout.sessions.list({
-        payment_intent: paymentIntent.id,
-        limit: 1,
-      });
-      resolvedSessionId = sessions.data[0]?.id;
-    } catch (err: any) {
-      this.logger.warn(`Could not resolve Checkout Session for failed PI ${paymentIntent.id}: ${err.message}`);
+    if (stripeClient) {
+      try {
+        const sessions = await stripeClient.checkout.sessions.list({
+          payment_intent: paymentIntent.id,
+          limit: 1,
+        });
+        resolvedSessionId = sessions.data[0]?.id;
+      } catch (err: any) {
+        this.logger.warn(`Could not resolve Checkout Session for failed PI ${paymentIntent.id}: ${err.message}`);
+      }
     }
 
     const lastErr = paymentIntent.last_payment_error;
@@ -447,7 +454,7 @@ export class WebhookService {
     });
   }
 
-  private async processChargeFailed(charge: Stripe.Charge, eventId: string, stripeClient: Stripe) {
+  private async processChargeFailed(charge: Stripe.Charge, eventId: string, stripeClient: Stripe | null) {
     const metadata = charge.metadata || {};
     if (!metadata.cid && !metadata.merchant_ref_id && metadata.source !== 'pgx_gateway') {
       return;
@@ -455,7 +462,7 @@ export class WebhookService {
 
     const piId = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
     let resolvedSessionId: string | undefined;
-    if (piId) {
+    if (piId && stripeClient) {
       try {
         const sessions = await stripeClient.checkout.sessions.list({ payment_intent: piId, limit: 1 });
         resolvedSessionId = sessions.data[0]?.id;
