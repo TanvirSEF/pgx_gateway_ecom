@@ -2,21 +2,24 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
   Query,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { InitiateGatewayCheckoutDto } from './dto/initiate-gateway-checkout.dto';
 import { GatewayBridgeGuard } from './gateway-bridge.guard';
 import { GatewayBridgeService } from './gateway-bridge.service';
 import { openRedirectUrl } from './redirect-token.helper';
+import { renderCountryBlockedHtml } from './runtime-stripe-config.helper';
 
 @ApiTags('Gateway Bridge')
 @Controller('gateway-bridge')
@@ -42,13 +45,26 @@ export class GatewayBridgeController {
   @UseGuards(GatewayBridgeGuard)
   @ApiOperation({ summary: 'Retrieve live Stripe status and decline details for a Checkout session' })
   @ApiHeader({ name: 'x-gateway-bridge-secret', description: 'Shared gateway bridge secret' })
-  async getSessionStatus(@Param('sessionId') sessionId: string): Promise<Record<string, any>> {
-    return this.gatewayBridgeService.getStripeSessionStatus(sessionId);
+  async getSessionStatus(
+    @Param('sessionId') sessionId: string,
+    @Headers('x-stripe-secret-key') overrideSecretKey?: string,
+  ): Promise<Record<string, any>> {
+    return this.gatewayBridgeService.getStripeSessionStatus(sessionId, overrideSecretKey);
   }
 
   @Get('pay')
   @ApiOperation({ summary: 'Anonymized payment relay page that strips merchant origin and redirects to Stripe Checkout' })
-  handlePay(@Query('s') encodedUrl: string, @Res() res: Response) {
+  async handlePay(@Query('s') encodedUrl: string, @Req() req: Request, @Res() res: Response) {
+    const eligibility = await this.gatewayBridgeService.checkCountryEligibilityForRelay(
+      req.headers as Record<string, string | string[] | undefined>,
+      req.ip || req.socket?.remoteAddress,
+    );
+    if (!eligibility.allowed) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return res.status(403).send(renderCountryBlockedHtml(eligibility.message, eligibility.country));
+    }
+
     let targetStripeUrl = 'https://pgxmarketplace.shop';
     if (encodedUrl) {
       try {

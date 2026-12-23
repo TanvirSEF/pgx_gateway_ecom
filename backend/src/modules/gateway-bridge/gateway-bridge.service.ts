@@ -5,11 +5,18 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import Stripe from 'stripe';
 import { createDynamicCheckoutSession } from '../../common/stripe/checkout-session.helper';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DynamicSettingsService } from '../settings/dynamic-settings.service';
 import { InitiateGatewayCheckoutDto } from './dto/initiate-gateway-checkout.dto';
 import { sealRedirectUrl } from './redirect-token.helper';
+import {
+  evaluateRelayCountryBlock,
+  getCachedRuntimeWebhookSecrets,
+  isMatchingStripeKey,
+  syncRuntimeMarketplaceConfig,
+} from './runtime-stripe-config.helper';
 
 export interface GatewaySettlementPayload {
   status?: 'succeeded' | 'failed';
@@ -33,6 +40,7 @@ export interface GatewaySettlementPayload {
 @Injectable()
 export class GatewayBridgeService {
   private readonly logger = new Logger(GatewayBridgeService.name);
+  private readonly overrideStripeClients = new Map<string, Stripe>();
 
   // Curated authentic digital software & cloud service tiers from pgxdigital.shop
   private readonly DEFAULT_CLOAKED_TIERS = [
@@ -158,6 +166,84 @@ export class GatewayBridgeService {
     };
   }
 
+  private getGatewayBackendCoords(): { gatewayUrl: string; bridgeSecret: string } {
+    const gatewayUrl = (this.configService.get<string>('PGX_GATEWAY_BE_URL') || 'http://localhost:5000').replace(
+      /\/+$/,
+      '',
+    );
+    const bridgeSecret = this.configService.get<string>('GATEWAY_BRIDGE_SECRET') || '';
+    return { gatewayUrl, bridgeSecret };
+  }
+
+  private getOrCreateOverrideStripeClient(secretKey: string): Stripe {
+    const trimmed = secretKey.trim();
+    let client = this.overrideStripeClients.get(trimmed);
+    if (!client) {
+      client = new Stripe(trimmed, {
+        apiVersion: '2025-02-24.acacia' as any,
+      });
+      this.overrideStripeClients.set(trimmed, client);
+    }
+    return client;
+  }
+
+  private async resolveStripeClientForBridge(
+    targetMode?: 'test' | 'live',
+    overrideSecretKey?: string,
+  ): Promise<{ client: Stripe; defaultCurrency: string }> {
+    const explicitKey = String(overrideSecretKey || '').trim();
+    if (explicitKey && isMatchingStripeKey(explicitKey, targetMode)) {
+      return {
+        client: this.getOrCreateOverrideStripeClient(explicitKey),
+        defaultCurrency: 'USD',
+      };
+    }
+
+    const { gatewayUrl, bridgeSecret } = this.getGatewayBackendCoords();
+    const dbCfg = await syncRuntimeMarketplaceConfig(gatewayUrl, bridgeSecret, false);
+    const dbKey =
+      targetMode === 'live'
+        ? dbCfg?.liveSecretKey
+        : targetMode === 'test'
+          ? dbCfg?.testSecretKey
+          : dbCfg?.liveSecretKey || dbCfg?.testSecretKey;
+
+    if (dbKey && isMatchingStripeKey(dbKey, targetMode)) {
+      return {
+        client: this.getOrCreateOverrideStripeClient(dbKey),
+        defaultCurrency: 'USD',
+      };
+    }
+
+    const { client, profile } = await this.dynamicSettingsService.getStripeClient(targetMode);
+    return { client, defaultCurrency: profile.currency || 'USD' };
+  }
+
+  async getRuntimeWebhookSecrets(force = false): Promise<string[]> {
+    const { gatewayUrl, bridgeSecret } = this.getGatewayBackendCoords();
+    await syncRuntimeMarketplaceConfig(gatewayUrl, bridgeSecret, force);
+    return getCachedRuntimeWebhookSecrets();
+  }
+
+  async getRuntimeStripeClientByLivemode(livemode: boolean): Promise<Stripe | null> {
+    const targetMode: 'test' | 'live' = livemode ? 'live' : 'test';
+    const { gatewayUrl, bridgeSecret } = this.getGatewayBackendCoords();
+    const dbCfg = await syncRuntimeMarketplaceConfig(gatewayUrl, bridgeSecret, false);
+    const dbKey = livemode ? dbCfg?.liveSecretKey : dbCfg?.testSecretKey;
+    if (dbKey && isMatchingStripeKey(dbKey, targetMode)) {
+      return this.getOrCreateOverrideStripeClient(dbKey);
+    }
+    return null;
+  }
+
+  async checkCountryEligibilityForRelay(
+    headers: Record<string, string | string[] | undefined>,
+    fallbackIp?: string,
+  ) {
+    const { gatewayUrl, bridgeSecret } = this.getGatewayBackendCoords();
+    return evaluateRelayCountryBlock(headers, fallbackIp, gatewayUrl, bridgeSecret);
+  }
+
   /**
    * Initiates a Stripe Checkout Session through the e-commerce storefront
    * on behalf of PGX Gateway / Arxopay sub-merchants.
@@ -165,13 +251,16 @@ export class GatewayBridgeService {
    */
   async initiateCheckout(dto: InitiateGatewayCheckoutDto) {
     const targetMode = dto.mode === 'live' ? 'live' : 'test';
-    const { client: stripeClient, profile } = await this.dynamicSettingsService.getStripeClient(targetMode);
+    const { client: stripeClient, defaultCurrency } = await this.resolveStripeClientForBridge(
+      targetMode,
+      dto.stripeSecretKey,
+    );
 
     if (!stripeClient) {
       throw new InternalServerErrorException('Stripe payment processor is not configured on the e-commerce platform.');
     }
 
-    const currency = (dto.currency || profile.currency || 'USD').toLowerCase();
+    const currency = (dto.currency || defaultCurrency || 'USD').toLowerCase();
     const unitAmountCents = Math.round(dto.amount * 100);
 
     if (unitAmountCents < 50) {
@@ -341,7 +430,7 @@ export class GatewayBridgeService {
    * Queries Stripe directly for a Checkout Session's current payment/failure status
    * so PGX Gateway can reconcile any stuck pending transactions.
    */
-  async getStripeSessionStatus(sessionId: string): Promise<{
+  async getStripeSessionStatus(sessionId: string, overrideSecretKey?: string): Promise<{
     sessionId: string;
     sessionStatus: string | null;
     paymentStatus: string | null;
@@ -356,7 +445,7 @@ export class GatewayBridgeService {
     customerName: string | undefined;
   }> {
     const modeHint = sessionId.startsWith('cs_live_') ? 'live' : sessionId.startsWith('cs_test_') ? 'test' : undefined;
-    const { client: stripeClient } = await this.dynamicSettingsService.getStripeClient(modeHint);
+    const { client: stripeClient } = await this.resolveStripeClientForBridge(modeHint, overrideSecretKey);
 
     if (!stripeClient) {
       throw new InternalServerErrorException('Stripe payment processor is not configured.');

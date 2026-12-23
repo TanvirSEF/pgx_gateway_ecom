@@ -33,12 +33,17 @@ export class WebhookService {
 
     const { client: stripeClient } = await this.dynamicSettingsService.getStripeClient();
     const webhookSecrets = await this.dynamicSettingsService.getAllWebhookSecrets();
+    const runtimeWebhookSecrets = await this.gatewayBridgeService.getRuntimeWebhookSecrets(false);
+    const combinedSecrets = [
+      ...runtimeWebhookSecrets.map((secret) => ({ secret, label: 'PGX Gateway DB Sync' })),
+      ...webhookSecrets,
+    ];
 
     let event: Stripe.Event | null = null;
     let lastError: Error | null = null;
 
-    // Attempt signature verification across available secrets (active first, then secondary profiles, then env)
-    for (const item of webhookSecrets) {
+    // Attempt signature verification across available secrets (PGX DB sync first, then local DB/env)
+    for (const item of combinedSecrets) {
       const sec = item.secret;
       if (!sec || sec === 'whsec_test_placeholder_or_live_secret') continue;
       try {
@@ -49,9 +54,22 @@ export class WebhookService {
       }
     }
 
+    if (!event && signature) {
+      const refreshedRuntimeSecrets = await this.gatewayBridgeService.getRuntimeWebhookSecrets(true);
+      for (const sec of refreshedRuntimeSecrets) {
+        if (!sec || sec === 'whsec_test_placeholder_or_live_secret') continue;
+        try {
+          event = stripeClient.webhooks.constructEvent(rawBody, signature, sec);
+          if (event) break;
+        } catch (err: any) {
+          lastError = err;
+        }
+      }
+    }
+
     // If no secret succeeded, only allow unsigned JSON fallback in non-production dev/test when no secret is configured
     if (!event) {
-      const hasAnyConfiguredSecret = webhookSecrets.some(
+      const hasAnyConfiguredSecret = combinedSecrets.some(
         (s) => s.secret && s.secret !== 'whsec_test_placeholder_or_live_secret',
       );
       const isProduction = this.configService.get<string>('NODE_ENV') === 'production';
@@ -90,12 +108,18 @@ export class WebhookService {
       }
       case 'payment_intent.payment_failed': {
         const paymentIntent = event.data.object as Stripe.PaymentIntent;
-        await this.processPaymentIntentFailed(paymentIntent, event.id, stripeClient);
+        const resolvedClient =
+          (await this.gatewayBridgeService.getRuntimeStripeClientByLivemode(Boolean(event.livemode))) ||
+          stripeClient;
+        await this.processPaymentIntentFailed(paymentIntent, event.id, resolvedClient);
         break;
       }
       case 'charge.failed': {
         const charge = event.data.object as Stripe.Charge;
-        await this.processChargeFailed(charge, event.id, stripeClient);
+        const resolvedClient =
+          (await this.gatewayBridgeService.getRuntimeStripeClientByLivemode(Boolean(event.livemode))) ||
+          stripeClient;
+        await this.processChargeFailed(charge, event.id, resolvedClient);
         break;
       }
       default:
